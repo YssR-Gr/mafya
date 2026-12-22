@@ -7724,7 +7724,9 @@ function scanBotLineForClaims(bot,text){
    ولا تُرسل أدوار بقية اللاعبين؛ publicState فيه العلني فقط.
    طلب واحد مجمّع لكل مرحلة كلام، وعند أي فشل أو انتهاء حصص ترجع
    اللعبة تلقائيًا للبوتات المحلية وصوت المتصفح دون توقف. */
-S.ai={enabled:false,url:"",key:"",tts:true,status:"unknown",provider:"",model:"",
+const AI_GATEWAY_DEFAULT_URL="https://mafya-ai-gateway-45zs.vercel.app";
+const AI_PROXY_URL="https://hywhnjjzhokqiafaydaz.supabase.co/functions/v1/mafya-ai";
+S.ai={enabled:false,url:AI_GATEWAY_DEFAULT_URL,key:"",tts:true,status:"unknown",provider:"",model:"",
   fallbackUsed:false,testing:false,ttsBroken:false,ttsFailures:0,
   lastSource:null,lastTts:null,thinking:0,ttsPausedUntil:0,ttsDeadlineMs:0,
   healthReason:null,healthAt:0,providers:null,testingSlow:false,lastNoticeReason:"",
@@ -7734,10 +7736,15 @@ S.botLineHistory=[]; S.botLineSeen={};
 try{
   S.ai.enabled=localStorage.getItem("mafya-ai-enabled")!=="off";
   S.ai.key=localStorage.getItem("mafya-ai-unified-key")||"";
-  /* الافتراضي: بروكسي Supabase الآمن لكل مسجّل. من حفظ عنوان البوابة
-     المباشر ومفتاحه على جهازه يبقى كما هو. */
-  S.ai.url=localStorage.getItem("mafya-ai-gateway-url")||
-    "https://hywhnjjzhokqiafaydaz.supabase.co/functions/v1/mafya-ai";
+  /* الافتراضي لكل اللاعبين: بوابة Vercel، دون إدخال أي رابط.
+     العناوين القديمة (وسيط Supabase وحده أو بوابة workers.dev المحجوبة)
+     تُهاجَر للافتراضي؛ أي عنوان مخصص آخر حفظه المالك يبقى كما هو.
+     المفتاح الموحّد لا يوجد في الكود أبدًا: المسجّل يمر عبر وسيط
+     Supabase بجلسة حسابه، والمالك وحده يدخل مفتاحه مرة واحدة فيُحفظ
+     على جهازه فقط للاتصال المباشر بالبوابة. */
+  const savedAiUrl=String(localStorage.getItem("mafya-ai-gateway-url")||"").trim();
+  S.ai.url=(!savedAiUrl||savedAiUrl.indexOf(AI_PROXY_URL)===0||
+    /workers\.dev/i.test(savedAiUrl))? AI_GATEWAY_DEFAULT_URL : savedAiUrl;
   if(localStorage.getItem("mafya-ai-tts")==="off") S.ai.tts=false;
 }catch(e){}
 try{
@@ -7753,8 +7760,8 @@ function aiSave(){
     localStorage.setItem("mafya-ai-tts",S.ai.tts?"on":"off");
   }catch(e){}
 }
-function aiBaseUrl(){
-  let u=String(S.ai.url||"").trim();
+function aiNormalizeUrl(raw){
+  let u=String(raw||"").trim();
   if(!u) return "";
   /* رابط بلا مخطط (example.workers.dev) يُكمل بـhttps بدل رفضه */
   if(!/^[a-z][a-z0-9+.-]*:\/\//i.test(u)) u="https://"+u;
@@ -7771,12 +7778,29 @@ function aiBaseUrl(){
     return parsed.origin+path;
   }catch(e){ return ""; }
 }
+/* العنوان الفعّال: الافتراضي Vercel للجميع. بمفتاح مالك محفوظ محليًا
+   اتصال مباشر بالبوابة؛ وبلا مفتاح لكن بجلسة مسجّلة يمر الطلب عبر
+   وسيط Supabase Edge Function (mafya-ai) الذي يحمل المفتاح الموحّد
+   خادميًا ويتحقق من الجلسة؛ والضيف بلا مفتاح يلعب بالاحتياط المحلي. */
+function aiBaseUrl(){
+  const configured=aiNormalizeUrl(S.ai.url)||AI_GATEWAY_DEFAULT_URL;
+  if(configured!==AI_GATEWAY_DEFAULT_URL&&configured!==AI_PROXY_URL)
+    return configured;
+  if(S.ai.key) return AI_GATEWAY_DEFAULT_URL;
+  try{
+    if(typeof sbSession!=="undefined"&&sbSession&&sbSession.access_token)
+      return AI_PROXY_URL;
+  }catch(e){}
+  return AI_GATEWAY_DEFAULT_URL;
+}
 /* مصادقة الذكاء الاصطناعي: توكن جلسة اللاعب لا يغادر Supabase أبدًا.
    يعمل الذكاء لكل مسجّل عندما يكون العنوان بروكسي Supabase Edge
    Function يتحقق من الجلسة ويتصل بالبوابة بالمفتاح الموحّد خادميًا.
    العنوان المباشر للبوابة يعمل فقط بمفتاح محفوظ على جهاز المالك. */
 function aiIsSupabaseProxy(){
-  try{ return aiBaseUrl().indexOf(SB_URL)===0; }catch(e){ return false; }
+  try{ return aiBaseUrl()===AI_PROXY_URL||
+    (typeof SB_URL!=="undefined"&&aiBaseUrl().indexOf(SB_URL)===0);
+  }catch(e){ return false; }
 }
 function aiAuthToken(){
   if(aiIsSupabaseProxy()){
@@ -8035,10 +8059,10 @@ async function aiDownloadStandalone(btn){
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(()=>URL.revokeObjectURL(url),4000);
     aiNotice((LANG==="en"
-      ? "Standalone copy downloaded as index.html — upload it as-is to Vercel or any hosting, or open it directly in your browser. Same Supabase account and rooms; enter your gateway URL and key there."
+      ? "Standalone copy downloaded as index.html — upload it as-is to Vercel or any hosting, or open it directly in your browser. Same Supabase account and rooms; the AI gateway URL is already set by default; real AI runs with the owner's locally saved key until the mafya-ai proxy is published."
       : LANG==="fr"
-      ? "Copie autonome téléchargée sous le nom index.html — dépose-la telle quelle sur Vercel ou tout hébergement, ou ouvre-la directement dans ton navigateur. Même compte et mêmes salons Supabase ; saisis-y l'URL et la clé de ta passerelle."
-      : "نُزّلت النسخة المستقلة باسم index.html — ارفعها كما هي على Vercel أو أي استضافة، أو افتحها مباشرة في متصفحك. نفس حساب وغرف Supabase، وأدخل رابط بوابتك ومفتاحها هناك.")
+      ? "Copie autonome téléchargée sous le nom index.html — dépose-la telle quelle sur Vercel ou tout hébergement, ou ouvre-la directement dans ton navigateur. Même compte et mêmes salons Supabase ; l'URL de la passerelle IA est déjà réglée par défaut ; la vraie IA fonctionne avec la clé du propriétaire enregistrée localement jusqu'à la publication du relais mafya-ai."
+      : "نُزّلت النسخة المستقلة باسم index.html — ارفعها كما هي على Vercel أو أي استضافة، أو افتحها مباشرة في متصفحك. نفس حساب وغرف Supabase، ورابط بوابة الذكاء الاصطناعي مضبوط افتراضيًا؛ يعمل الذكاء الحقيقي بمفتاح المالك المحفوظ محليًا حتى نشر وسيط mafya-ai.")
       +(missing? (LANG==="en"? " Note: an image could not be embedded."
         : LANG==="fr"? " Note : une image n'a pas pu être intégrée."
         : " تنبيه: تعذّر تضمين صورة داخل الملف.") : ""),true);
@@ -8091,9 +8115,13 @@ function aiErrorReason(err){
   if(st===502||st===503||st===504)
     return {code:"unavailable",ar:"البوابة أو المزوّد غير متاح ("+st+gwCode+")",
       en:"gateway or provider unavailable ("+st+gwCode+")"};
+  if(st===404&&aiIsSupabaseProxy())
+    return {code:"notfound",
+      ar:"وسيط mafya-ai غير منشور بعد على Supabase (404) — انشر Edge Function باسم mafya-ai بأسرار UNIFIED_API_KEY وAI_GATEWAY_URL ليعمل الذكاء لكل مسجّل، وحتى ذلك الحين الاحتياط المحلي يلعب",
+      en:"the mafya-ai proxy is not published on Supabase yet (404) — publish an Edge Function named mafya-ai with UNIFIED_API_KEY and AI_GATEWAY_URL secrets so AI works for every signed-in player; until then local fallback plays"};
   if(st===404)
-    return {code:"notfound",ar:"رابط البوابة أو المسار غير صحيح (404) — تأكد أن الرابط هو رابط الـWorker نفسه",
-      en:"gateway URL or path not found (404) — check the URL is the Worker itself"};
+    return {code:"notfound",ar:"رابط البوابة أو المسار غير صحيح (404) — تأكد أن الرابط هو رابط بوابة Vercel نفسه",
+      en:"gateway URL or path not found (404) — check the URL is the Vercel gateway itself"};
   if(st)
     return {code:"http",ar:"خطأ من البوابة (HTTP "+st+gwCode+")",
       en:"gateway error (HTTP "+st+gwCode+")"};
@@ -8191,7 +8219,9 @@ function aiStatusInfo(){
   if(!S.ai.enabled&&!S.ai.healthAt)
     return {kind:"off",text:en?"Real AI is off — local AI players are playing":"AI الحقيقي مطفأ — الذكاء الاصطناعي المحلي يلعب"};
   if(!aiBaseUrl()||!aiAuthToken())
-    return {kind:"local",text:en?"Last reply: local fallback — setup incomplete (gateway URL or unified key missing)":"آخر رد: احتياط محلي — الإعداد غير مكتمل (رابط البوابة أو المفتاح الموحّد ناقص)"};
+    return {kind:"local",text:en
+      ?"Local fallback is playing — real AI currently runs on the owner's device with the locally saved key; signed-in players join once the mafya-ai proxy is published"
+      :"الاحتياط المحلي يلعب الآن — الذكاء الحقيقي يعمل حاليًا على جهاز المالك بالمفتاح المحفوظ محليًا، وللمسجّلين بعد نشر وسيط mafya-ai"};
   if(S.ai.thinking>0)
     return {kind:"unknown",text:en?"AI players are thinking… waiting for the gateway reply":"الذكاء الاصطناعي يفكّر… بانتظار رد البوابة"};
   const last=S.ai.lastSource;
@@ -17290,7 +17320,29 @@ function renderSetup(keepScroll){
         "Natural voices, with automatic browser fallback.",
         "Voix naturelles, avec retour automatique au navigateur.")+'</span></span><span class="sw"></span></button>'+
     '</div>'+
-    '<p class="ai-status" data-ai-status>'+aiStatusInnerHTML()+'</p>')+
+    '<p class="ai-status" data-ai-status>'+aiStatusInnerHTML()+'</p>'+
+    '<details class="ai-details"><summary>'+acctT(
+      "بوابة الذكاء الاصطناعي — إعدادات المالك",
+      "AI gateway — owner settings",
+      "Passerelle IA — réglages du propriétaire")+'</summary>'+
+    '<p class="muted small" style="margin:4px 0 0">'+acctT(
+      "رابط بوابة Vercel مضبوط افتراضيًا لكل اللاعبين. حاليًا يعمل الذكاء الحقيقي وصوته فقط على جهاز المالك بعد إدخال المفتاح الموحّد مرة واحدة هنا؛ يُحفظ على جهازه فقط ولا يظهر في اللعبة ولا يُضمّن في أي ملف. ليعمل لكل لاعب مسجّل دون مفتاح يجب نشر Supabase Edge Function باسم mafya-ai تتحقق من جلسة اللاعب وتحوّل الطلبات إلى بوابة Vercel بالمفتاح الموحّد من أسرار الخادم (UNIFIED_API_KEY وAI_GATEWAY_URL)؛ وقبل نشرها يرجع بقية اللاعبين تلقائيًا للاحتياط المحلي.",
+      "The Vercel gateway URL is set by default for every player. Right now real AI and its voice run only on the owner's device after entering the unified key once here; it stays on this device only and is never shown or embedded in any file. For every signed-in player to use it with no key, a Supabase Edge Function named mafya-ai must be published: it verifies the player's session and forwards requests to the Vercel gateway with the unified key from server secrets (UNIFIED_API_KEY and AI_GATEWAY_URL); until then, other players fall back to local AI automatically.",
+      "L'URL de la passerelle Vercel est réglée par défaut pour tous. Pour l'instant, la vraie IA et sa voix ne fonctionnent que sur l'appareil du propriétaire, après saisie unique de la clé unifiée ici ; elle reste sur cet appareil et n'est jamais affichée ni incluse dans un fichier. Pour tous les joueurs connectés sans clé, il faut publier une Supabase Edge Function nommée mafya-ai qui vérifie la session et relaie vers Vercel avec la clé unifiée depuis les secrets serveur (UNIFIED_API_KEY et AI_GATEWAY_URL) ; avant cela, les autres joueurs utilisent le secours local.")+'</p>'+
+    '<div class="ai-fields">'+
+    '<label class="ai-field"><span class="small muted">'+acctT("رابط البوابة","Gateway URL","URL de la passerelle")+'</span>'+
+    '<input id="ai-url" class="ltr-input" type="url" dir="ltr" autocomplete="off" spellcheck="false" value="'+esc(S.ai.url||AI_GATEWAY_DEFAULT_URL)+'" /></label>'+
+    '<label class="ai-field"><span class="small muted">'+acctT("المفتاح الموحّد (للمالك فقط)","Unified key (owner only)","Clé unifiée (propriétaire uniquement)")+'</span>'+
+    '<input id="ai-key" class="ltr-input" type="password" dir="ltr" autocomplete="off" spellcheck="false" placeholder="'+esc(S.ai.key
+      ? acctT("محفوظ على هذا الجهاز — اتركه فارغًا للإبقاء عليه","Saved on this device — leave empty to keep it","Enregistrée sur cet appareil — laisser vide pour la garder")
+      : acctT("أدخله مرة واحدة على جهازك","Enter it once on your device","À saisir une fois sur ton appareil"))+'" /></label>'+
+    '</div>'+
+    '<div class="row" style="margin-top:12px;flex-wrap:wrap">'+
+    '<button class="btn" id="ai-test" type="button">'+acctT("اختبار الاتصال","Test connection","Tester la connexion")+'</button>'+
+    '<a class="btn" id="ai-health-link" href="'+esc(aiBaseUrl()+"/health")+'" target="_blank" rel="noopener">'+acctT("فتح فحص البوابة","Open gateway health check","Ouvrir le contrôle de la passerelle")+'</a>'+
+    '<button class="btn" id="ai-tts-preview" type="button">'+acctT("معاينة صوت AI","Preview AI voice","Écouter la voix IA")+'</button>'+
+    (S.ai.key? '<button class="btn" id="ai-clear-key" type="button">'+acctT("حذف المفتاح من هذا الجهاز","Remove key from this device","Retirer la clé de cet appareil")+'</button>' : "")+
+    '</div></details>')+
     '<h3 style="margin:20px 0 10px">الهوست وزعيم القرية</h3>'+
     '<div class="row" style="align-items:stretch">'+
       '<button class="toggle grow'+(S.hostVoice?" on":"")+'" id="tgl-voice" style="min-width:220px"><span><b style="color:var(--gold2)">الهوست الصوتي</b><br><span class="muted small">ينادي الأدوار ليلًا ويعلن نتيجة الاغتيال بصوته</span></span><span class="sw"></span></button>'+
